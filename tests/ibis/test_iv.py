@@ -477,3 +477,13 @@ def test_output_still_requires_driver_data():
 def test_io_model_has_both_impedances():
     model = _model("I/O", pulldown=PULLDOWN, pullup=PULLUP, ramp=RAMP, gnd_clamp=CLAMP_50, power_clamp=CLAMP_50)
     assert None not in (model.zout, model.slew, model.zin)
+
+
+def test_view_range_per_keyword():
+    """Each table's meant-for pin voltages, around its reference."""
+    iv = IVData.from_model_dict({"pulldown": PULLDOWN, "gnd_clamp_reference": [0.3]}, [1.8, 1.62, 1.98])
+    assert iv.view_range("pulldown") == pytest.approx((-1.8, 3.6))
+    assert iv.view_range("pullup") == pytest.approx((-1.8, 3.6))
+    assert iv.view_range("gnd_clamp") == pytest.approx((-1.5, 2.1))  # -Vcc..Vcc, from its 0.3 V reference.
+    assert iv.view_range("power_clamp") == pytest.approx((1.8, 3.6))  # Its table's -Vcc..0 V: Vcc..2*Vcc.
+    assert iv.view_range("power_clamp", corner="max") == pytest.approx((1.98, 3.96))

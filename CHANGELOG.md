@@ -57,7 +57,9 @@ For help porting code from v10.x, see
 - `IBISModel.choices_changed` (the choice lists changed, e.g. - by `model_types`, with the selection kept) and
   `IBISModel.last_alert` (the latest alert; the first model's fires while loading, before anyone can connect).
 - `IVPlot(keyword=...)` shows one I-V table; `IbisBrowser` has a tab for each of Pulldown, Pullup, GND Clamp,
-  POWER Clamp, Rising and Falling that the model has.
+  POWER Clamp, Rising and Falling that the model has. Each I-V tab starts on its table's voltage range
+  (`IVData.view_range()`: -Vcc to 2*Vcc for Pulldown/Pullup, -Vcc to Vcc for GND Clamp, Vcc to 2*Vcc for
+  POWER Clamp), where clamp tables are cut; the rest is still plotted.
 
 ### Fixed
 

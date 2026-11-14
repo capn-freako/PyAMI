@@ -373,6 +373,21 @@ class IVData:
         """
         return self.ground_referenced(kw, corner).impedance(v_pin, corner)
 
+    def view_range(self, kw: IVKeyword, corner: IVCorner = "typ") -> tuple[float, float]:
+        """
+        The pin voltages ``kw``'s table is meant to describe, for a corner: ``[Pulldown]``/``[Pullup]`` from -Vcc to
+        2*Vcc, ``[GND Clamp]`` from -Vcc to Vcc and ``[POWER Clamp]`` from Vcc to 2*Vcc (its table's -Vcc to 0 V),
+        each around its reference.
+
+        The clamp tables are cut there so that they sum without counting either diode twice; data past these points
+        is usually zero. A view range only: the tables themselves are used whole.
+        """
+        vcc, ref = self.supply(corner), self.reference(kw, corner)
+        table = {"pulldown": (-vcc, 2 * vcc), "pullup": (-vcc, 2 * vcc),
+                 "gnd_clamp": (-vcc, vcc), "power_clamp": (-vcc, 0.0)}[kw]
+        pins = [ref - t if kw in VDD_RELATIVE else ref + t for t in table]
+        return min(pins), max(pins)
+
     def rails(self, corner: IVCorner = "typ") -> tuple[float, float]:
         "The lower and upper references of the plotted curves (pull-down/up, or clamps), for a corner."
         low: IVKeyword = "pulldown" if self.is_driver else "gnd_clamp"

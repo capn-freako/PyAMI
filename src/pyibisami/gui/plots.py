@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Literal, Optional
 
+import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QVBoxLayout, QWidget
@@ -124,9 +125,30 @@ class IVPlot(_PlotWidget):
                     self.axes.plot(v, i, _CORNER_STYLES[corner], color=_SIDE_COLORS[curve.side], label=corner)
         if self.iv_data is not None and self.axes.get_lines():
             self._draw_rails(self.iv_data, corners)
+            self._zoom(*self.iv_data.view_range(self.keyword))
         v_label = self.iv_data.v_label if self.iv_data else "V (V)"
         i_label = self.iv_data.i_label if self.iv_data else "I (A)"
         self._finish(f"{self.title} I-V", v_label, i_label, f"No {self.title} I-V data")
+
+    def _zoom(self, low: float, high: float) -> None:
+        """Start the view on the table's meant-for pin voltages (``IVData.view_range()``), the current axis fitted
+        to the traces there. Everything is still plotted: the toolbar's pan/zoom reaches the rest."""
+        ax = self.axes
+        visible = []
+        for line in ax.get_lines():
+            if str(line.get_label()).startswith("_"):
+                continue
+            v, i = np.asarray(line.get_xdata(), float), np.asarray(line.get_ydata(), float)
+            inside = (v >= low) & (v <= high)
+            edges = [x for x in (low, high) if v.min() <= x <= v.max()]  # Where the trace crosses the view's edges.
+            visible.extend(i[inside].tolist() + np.interp(edges, v, i).tolist())
+        if not visible:  # The table doesn't reach the range: leave the view on its data.
+            return
+        margin = 0.02 * (high - low)
+        ax.set_xlim(low - margin, high + margin)
+        bottom, top = min(visible), max(visible)
+        pad = 0.05 * (top - bottom) if top > bottom else max(abs(top), 1e-6) * 0.05
+        ax.set_ylim(bottom - pad, top + pad)
 
     def _draw_rails(self, iv_data: IVData, corners: set[str]) -> None:
         """Shade the rails (the typ lower to upper reference, e.g. - 0 V to Vcc) and mark each shown corner's upper

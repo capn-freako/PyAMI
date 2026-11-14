@@ -227,6 +227,19 @@ def test_iv_plot_marks_rails(qtbot, ibis_test_file):
     assert "_vcc_min" not in {str(line.get_label()) for line in plot.axes.get_lines()}
 
 
+def test_iv_plot_starts_on_the_tables_range(qtbot):
+    """A [GND Clamp] tab starts on -Vcc..Vcc, fitted to the data there; rows past Vcc are still plotted."""
+    from pyibisami.ibis.iv import IVData
+
+    clamp = [(-1.8, [-0.1]), (0.0, [0.0]), (1.8, [0.0]), (3.6, [5.0])]  # 5 A past the cut: off the view.
+    plot = IVPlot(IVData.from_model_dict({"gnd_clamp": clamp}, 1.8), keyword="gnd_clamp")
+    qtbot.addWidget(plot)
+    low, high = plot.axes.get_xlim()
+    assert low == pytest.approx(-1.8 - 0.072) and high == pytest.approx(1.8 + 0.072)
+    assert plot.axes.get_ylim()[1] < 0.1  # Fitted to -0.1..0 A, not the 5 A.
+    assert max(plot.axes.get_lines()[0].get_xdata()) == pytest.approx(3.6)  # Pan or zoom out to see it.
+
+
 def test_iv_plot_without_data(qtbot):
     plot = IVPlot(None)
     qtbot.addWidget(plot)
