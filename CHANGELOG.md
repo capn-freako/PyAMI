@@ -66,6 +66,7 @@ For help porting code from v10.x, see
 - I-V plots (`IVData.series()`, `IVCurve.ground_referenced()`): `[Pullup]`/`[POWER Clamp]` currents are no longer
   negated (IBIS currents are positive into the pin in every table), and each corner's Vcc-relative voltages are
   converted with that corner's reference (min/max curves were shifted by the typ-min/max difference).
+- IBIS numbers with a trailing decimal point (e.g. - `1.`, `1.e3`) no longer stop the `.ibs` file loading.
 
 ## [10.1.0] - 14 Nov 2026 [Further I/V Table Parsing Improvements](https://github.com/capn-freako/PyAMI/releases/tag/v10.1.0)
 

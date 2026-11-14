@@ -151,8 +151,9 @@ IBIS_num_suf: dict[str, str] = {
 @generate("number")
 def number() -> GenParser[float]:
     "Parse an IBIS numerical value."
-    s = yield (regex(r"[-+]?[0-9]*\.?[0-9]+(([eE][-+]?[0-9]+)|([TknGmpMuf][a-zA-Z]*))?") << many(letter()) << ignore)
-    m = re.search(r"[^\d]+$", s)
+    num = regex(r"[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)(([eE][-+]?[0-9]+)|([TknGmpMuf][a-zA-Z]*))?")  # ``1.`` is valid too.
+    s = yield (num << many(letter()) << ignore)
+    m = re.search(r"[a-zA-Z]+$", s)
     if m:
         ix = m.start()
         c = s[ix]

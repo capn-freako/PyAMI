@@ -3,7 +3,19 @@ import re
 import pytest
 from parsec import many1
 
-from pyibisami.ibis.parser import parse_ibis_file, vi_line
+from pyibisami.ibis.parser import number, parse_ibis_file, vi_line
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("1.", 1.0),  # A trailing dot used to fail the whole file but is allowed.
+    ("1.e3", 1e3),
+    ("2.mV", 2e-3),
+    (".5", 0.5),
+    ("-1.5e-9", -1.5e-9),
+    ("10pF", 10e-12),
+])
+def test_number(text, expected):
+    assert number.parse(text) == pytest.approx(expected)
 
 
 def test_parse_ibis_file_with_ideal_file(ibis_test_file):
