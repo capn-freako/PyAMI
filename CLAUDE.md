@@ -66,13 +66,16 @@ Core = everything except `gui/` and `report/` (and the extras-backed `tools/`).
 - `.ami` parameter names are what the model sees (`input_ami_params`, `fetch_param_val()`/`set_param_val()` paths,
   tuner `branch_names`); display names (`display_name()`: taps `-1`/`0`/`1` → `pre1`/`post0`/`post1`) are for
   showing only.
-- `NA` means "use typ" in `typminmax` (e.g. `[Voltage Range]`), but "no data" in I-V and V-T table cells; those are
-  kept per cell and left out of plots (I-V calculations use values interpolated within the column).
+- `NA` means "use typ" in `typminmax` (e.g. `[Voltage Range]`) and in an I-V min/max cell (calculated and plotted
+  as that row's typ). An I-V typ `NA` is interpolated for calculations and left out of plots; V-T cells keep `NA`
+  as "no data", per cell, left out of plots.
+- I-V tables are relative to their reference, per corner (`IVReferences`: a `[… Reference]`, else Vdd for
+  `[Pullup]`/`[POWER Clamp]`, 0 V otherwise); convert to pin voltage before reading a slope. Currents keep the IBIS
+  sense (into the pin) in every table, and repeated voltages (vertical steps) are kept.
 - A bad `.ami` parameter is skipped with a `Skipped parameter …` warning; the rest of the file still loads. IBIS spec
   violations that don't stop loading go to `Model.spec_warnings` / `IBISModel.ibis_parsing_errors`.
 - `Signal` callbacks run on the emitting thread (e.g. an optimizer). Widgets never act in a core callback: they
   listen through `gui.bridge.SignalBridge` and re-read the core object on the GUI thread.
-- Known spec gap: `[Voltage Range]` is required (the `[… Reference]` keywords aren't read).
 
 ## Key patterns
 

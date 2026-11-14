@@ -30,26 +30,107 @@ IV_KEYWORDS: tuple[IVKeyword, ...] = ("pulldown", "pullup", "gnd_clamp", "power_
 VDD_RELATIVE: tuple[IVKeyword, ...] = ("pullup", "power_clamp")
 OPEN_CIRCUIT_Z = 1e7  # Used in place of infinite impedance (Ohms).
 
+Corners = tuple[float, float, float]  # (typ, min, max)
+_CORNER_INDEX: dict[str, int] = {"typ": 0, "min": 1, "max": 2}
 
-def _fill_na(v: NDArray[np.float64], i: NDArray[np.float64], default: NDArray[np.float64]) -> NDArray[np.float64]:
-    "``i`` with its gaps (``nan``) interpolated, in ``v``, between its own values; ``default`` where they don't span."
+
+def _corners(value: object) -> Optional[Corners]:
+    """The ``(typ, min, max)`` of a parsed number or typ/min/max list (a missing min/max is typ);
+    ``None`` if it's neither."""
+    vals = list(value)[:3] if isinstance(value, (list, tuple)) else [value]
+    nums = [float(x) for x in vals if isinstance(x, (int, float)) and not isinstance(x, bool)]
+    if not nums or len(nums) != len(vals):
+        return None
+    typ = nums[0]
+    return (typ, nums[1] if len(nums) > 1 else typ, nums[2] if len(nums) > 2 else typ)
+
+
+def _typ_value(value: object) -> Optional[float]:
+    "The typical value of a parsed number or typ/min/max list; ``None`` if it's neither."
+    corners = _corners(value)
+    return None if corners is None else corners[0]
+
+
+@dataclass(frozen=True)
+class IVReferences:
+    """The voltages a ``[Model]``'s (or ``[Submodel]``'s) I-V tables are referenced to, per corner.
+
+    Every model has these, whether or not it has any I-V tables. Each is ``(typ, min, max)``.
+    """
+
+    vdd: Corners  # The power rail.
+    given: Mapping[IVKeyword, Corners] = field(default_factory=dict)  # The ``[... Reference]`` voltages given.
+
+    @classmethod
+    def from_supply(cls, vdd: float | Sequence[float]) -> IVReferences:
+        "Just a power rail: ``[Voltage Range]`` as ``[typ, min, max]`` (or ``[typ]``), or just typ."
+        corners = _corners(vdd)
+        if corners is None:
+            raise ValueError(f"Not a power rail voltage: {vdd!r}")
+        return cls(corners)
+
+    @classmethod
+    def from_model_dict(cls, sub_dict: Mapping[str, object], parent: Optional[IVReferences] = None) -> IVReferences:
+        """
+        The references a parsed ``[Model]`` (or ``[Submodel]``) gives.
+
+        Args:
+            sub_dict: Parsed ``[Model]`` (or ``[Submodel]``) sub-keywords.
+            parent: The references of the model a ``[Submodel]`` is added to; its power rail is the parent's,
+                as are any ``[... Reference]`` voltages it doesn't give itself.
+
+        Returns:
+            The references; the power rail is the parent's, else ``[Voltage Range]``, else ``[Pullup Reference]``,
+            else ``[POWER Clamp Reference]``.
+
+        Raises:
+            ValueError: If there's no power rail.
+        """
+        given = dict(parent.given) if parent else {}
+        for kw in IV_KEYWORDS:
+            ref = _corners(sub_dict.get(f"{kw}_reference"))
+            if ref is not None:
+                given[kw] = ref
+        vdd = parent.vdd if parent else _corners(sub_dict.get("voltage_range"))
+        if vdd is None:  # IBIS 8.0 Section 6.1: the [... Reference] keywords may replace [Voltage Range].
+            vdd = given.get("pullup", given.get("power_clamp"))
+        if vdd is None:
+            raise ValueError("Missing [Voltage Range] (or [Pullup Reference]/[POWER Clamp Reference])!")
+        return cls(vdd, given)
+
+    def supply(self, corner: IVCorner = "typ") -> float:
+        "The power rail voltage of a corner."
+        return self.vdd[_CORNER_INDEX[corner]]
+
+    def reference(self, kw: IVKeyword, corner: IVCorner = "typ") -> float:
+        "The voltage ``kw``'s table is referenced to: its ``[... Reference]``; else, Vdd (pull-up/power) or 0 V."
+        ref = self.given.get(kw)
+        if ref is not None:
+            return ref[_CORNER_INDEX[corner]]
+        return self.supply(corner) if kw in VDD_RELATIVE else 0.0
+
+    def midway(self, low: IVKeyword, high: IVKeyword) -> float:
+        "The typical voltage midway between ``low``'s and ``high``'s references (by default, Vdd / 2)."
+        return (self.reference(low) + self.reference(high)) / 2
+
+
+def _fill_na(v: NDArray[np.float64], i: NDArray[np.float64]) -> NDArray[np.float64]:
+    """``i`` with its gaps (``nan``) interpolated linearly between its own values.
+
+    ``v`` must be nondecreasing, with a known current at its lowest and highest voltages,
+    so that every gap lies between known values.
+    """
     known = ~np.isnan(i)
-    filled = np.where(known, i, default)
-    if known.sum() >= 2:
-        order = np.argsort(v[known])  # ``np.interp()`` needs increasing voltages.
-        v_known, i_known = v[known][order], i[known][order]
-        inside = ~known & (v >= v_known[0]) & (v <= v_known[-1])
-        filled[inside] = np.interp(v[inside], v_known, i_known)
-    return filled
+    return np.where(known, i, np.interp(v, v[known], i[known]))
 
 
 @dataclass(frozen=True)
 class IVCurve:
-    """One IBIS I-V table, with voltages/currents as written in the file.
+    """One IBIS I-V table, its rows in increasing voltage (the file may list them in either order).
 
-    ``NA`` marks missing data per cell. ``na_typ``/``na_min``/``na_max`` mark those cells, and drawing leaves them out;
-    for calculations, each holds a number: interpolated in voltage from its own column, else (min/max past the
-    column's last values) the typical current.
+    A voltage may repeat: a vertical step (e.g. - a diode clamp at its knee), which IBIS allows.
+    An ``NA`` min/max current is that row's typical current. An ``NA`` typical current is interpolated for
+    calculations; ``na_typ`` marks those rows, and drawing leaves them out.
     """
 
     keyword: IVKeyword
@@ -57,9 +138,9 @@ class IVCurve:
     i_typ: NDArray[np.float64]
     i_min: NDArray[np.float64]
     i_max: NDArray[np.float64]
-    na_min: NDArray[np.bool_] = field(default_factory=lambda: np.zeros(0, dtype=bool))
-    na_max: NDArray[np.bool_] = field(default_factory=lambda: np.zeros(0, dtype=bool))
     na_typ: NDArray[np.bool_] = field(default_factory=lambda: np.zeros(0, dtype=bool))
+    # IBIS spec rules the table breaks, which didn't stop it loading (see ``Model.spec_warnings``).
+    warnings: tuple[str, ...] = field(default=(), compare=False)
 
     @classmethod
     def from_table(cls, keyword: IVKeyword, rows: Sequence[tuple[float, Sequence[Optional[float]]]]) -> IVCurve:
@@ -68,45 +149,65 @@ class IVCurve:
 
         Args:
             keyword: The IBIS keyword the table was found under.
-            rows: ``(voltage, [i_typ, i_min, i_max])`` rows; any current may be ``None`` (``NA``), and min/max
-                may be left off. The typical current may be ``NA`` in all but the first and last rows.
+            rows: ``(voltage, [i_typ, i_min, i_max])`` rows, in any order; they're sorted by voltage.
+                A missing (i.e. - "NA", ``None``) min/max current is that row's typical current, as for other
+                typ/min/max values in IBIS (the I-V rules don't say).
+                The typical current may be missing in all but the first and last rows, as listed (one missing
+                there is reported in ``warnings``); it's then interpolated linearly, in voltage, from its own
+                column, as is a min/max current also missing from such a row.
+                All rows are kept, including those repeating a voltage (a vertical step), in file order
+                (reversed, for a table listed in decreasing voltage).
 
         Raises:
-            ValueError: If there are fewer than two rows, or the first or last row has no typical current.
+            ValueError: If there are fewer than two distinct voltages,
+                or no row at the lowest or highest voltage has a typical current (so the gaps can't be filled).
         """
         if len(rows) < 2:
-            raise ValueError(f"[{keyword}]: Insufficient number of I-V data points!")
+            raise ValueError(f"[{keyword}]: Insufficient number of I-V data points")
         try:
             v = np.array([row[0] for row in rows], dtype=float)
             currents = [list(row[1]) for row in rows]
         except Exception as exc:
             raise ValueError(f"[{keyword}]: Malformed I-V table: {rows}") from exc
+        if len(np.unique(v)) < 2:
+            raise ValueError(f"[{keyword}]: Insufficient number of I-V data points")
 
         def column(col: int) -> NDArray[np.float64]:
             return np.array([cs[col] if len(cs) > col and cs[col] is not None else np.nan for cs in currents],
                             dtype=float)
 
-        i_typ, i_min, i_max = column(0), column(1), column(2)
-        # Typ may be NA except at the ends (IBIS 8.0 Section 6.1, p.91), so its gaps always have values on both sides.
-        if np.isnan(i_typ[0]) or np.isnan(i_typ[-1]):
-            raise ValueError(f"[{keyword}]: The first and last rows need a typical current (not NA).")
-        na_typ, na_min, na_max = np.isnan(i_typ), np.isnan(i_min), np.isnan(i_max)
-        i_typ = _fill_na(v, i_typ, i_typ)
-        return cls(keyword, v, i_typ, _fill_na(v, i_min, i_typ), _fill_na(v, i_max, i_typ), na_min, na_max, na_typ)
+        warnings: list[str] = []
+        given_typ = column(0)
+        if np.isnan(given_typ[0]) or np.isnan(given_typ[-1]):  # IBIS 8.0 Section 6.1, p.91.
+            warnings.append(f"[{keyword}]: NA typical current in the first or last row; a value is required there")
+        # Sort by voltage (``impedance()`` and ``np.interp()`` need it), keeping a vertical step's rows in curve order.
+        listed = np.arange(len(v)) if v[0] <= v[-1] else np.arange(len(v))[::-1]
+        order = listed[np.argsort(v[listed], kind="stable")]
+        v, given_typ = v[order], given_typ[order]
+        currents = [currents[k] for k in order]
+        known = ~np.isnan(given_typ)
+        if not (known[v == v[0]].any() and known[v == v[-1]].any()):
+            raise ValueError(f"[{keyword}]: The lowest and highest voltages need a typical current (not NA)")
+        i_typ = _fill_na(v, given_typ)
+
+        def corner(col: int) -> NDArray[np.float64]:
+            i = column(col)
+            return _fill_na(v, np.where(np.isnan(i), given_typ, i))  # Known wherever the typical current is given.
+
+        return cls(keyword, v, i_typ, corner(1), corner(2), ~known, tuple(warnings))
 
     def _na(self, corner: IVCorner) -> NDArray[np.bool_]:
-        "Which rows are ``NA`` for a corner."
-        na = {"typ": self.na_typ, "min": self.na_min, "max": self.na_max}[corner]
-        return na if len(na) else np.zeros(len(self.v), dtype=bool)
+        "Which rows have no data of their own for a corner: those with an ``NA`` typical current, for typ."
+        if corner != "typ" or not len(self.na_typ):
+            return np.zeros(len(self.v), dtype=bool)
+        return self.na_typ
 
-    def has_corner(self, corner: IVCorner) -> bool:
-        "Whether the table has data of its own for a corner (typ always does; ``NA`` columns don't)."
-        return corner == "typ" or not bool(np.all(self._na(corner)))
-
-    def at(self, corner: IVCorner, vdd: float) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        "``(pin voltage, current)`` for a corner, given its supply, leaving out the corner's ``NA`` rows."
-        keep = ~self._na(corner)
-        return self.pin_voltage(vdd)[keep], self.current(corner)[keep]
+    def at(self, corner: IVCorner, ref: float) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """``(pin voltage, current)`` for a corner, given its reference (see ``pin_voltage()``), in increasing pin
+        voltage, leaving out ``NA`` rows."""
+        pin = self.ground_referenced(ref)
+        keep = ~pin._na(corner)  # pylint: disable=protected-access
+        return pin.v[keep], pin.current(corner)[keep]
 
     @property
     def vdd_relative(self) -> bool:
@@ -124,7 +225,11 @@ class IVCurve:
 
     def impedance(self, vmeas: Optional[float] = None, corner: IVCorner = "typ") -> float:
         """
-        Small-signal impedance, from the slope of the curve at ``vmeas``.
+        Small-signal impedance, from the slope of the curve at ``vmeas`` (a table voltage).
+
+        The slope is that of the segment from the last row below ``vmeas`` to the first row at or above it
+        (at the lowest voltage, the first segment), so a vertical step (a repeated voltage) never makes it 0 Ohms:
+        at a step's own voltage, the segment leading up to the step is used.
 
         Args:
             vmeas: Voltage at which to measure the slope.
@@ -138,39 +243,45 @@ class IVCurve:
             ValueError: If ``vmeas`` is outside the table's voltages (the table says nothing there).
         """
         vs, ivals = self.v, self.current(corner)
-        vthresh = vmeas if vmeas else max(vs) / 2
+        vthresh = vmeas if vmeas is not None else max(vs) / 2
         if not min(vs) <= vthresh <= max(vs):
             raise ValueError(f"[{self.keyword}]: {vthresh:g} V is outside the table ({min(vs):g} to {max(vs):g} V).")
-        ix = max(int(np.where(vs >= vthresh)[0][0]), 1)  # At the first table voltage, use the first segment.
-        di = ivals[ix] - ivals[ix - 1]
+        hi = int(np.searchsorted(vs, vthresh, side="left"))  # The first row at or above ``vthresh``.
+        if vs[hi] == vs[0]:  # At the lowest voltage: the first segment, past any rows repeating it.
+            hi = int(np.searchsorted(vs, vs[0], side="right"))
+        lo = hi - 1  # The last row below ``vs[hi]``: there are at least two distinct voltages.
+        di = ivals[hi] - ivals[lo]
         if di == 0:
             return OPEN_CIRCUIT_Z
-        return float(abs((vs[ix] - vs[ix - 1]) / di))
+        return float(abs((vs[hi] - vs[lo]) / di))
 
-    def pin_voltage(self, vdd: float) -> NDArray[np.float64]:
-        """The table's voltages as pin voltages (relative to ground).
+    def pin_voltage(self, ref: float) -> NDArray[np.float64]:
+        """The table's voltages as pin voltages (relative to ground), in table row order.
 
-        ``[Pullup]``/``[POWER Clamp]`` voltages are ``Vcc - Vpin`` (IBIS 8.0 Section 6.1); give the supply of the
-        corner being drawn (``[Voltage Range]`` typ, min or max), since each column is relative to its own.
+        A ``[Pullup]``/``[POWER Clamp]`` table's voltages are ``ref - Vpin``; a ``[Pulldown]``/``[GND Clamp]``
+        table's, ``Vpin - ref`` (IBIS 8.0 Section 6.1). ``ref`` is the table's ``[... Reference]``, if given;
+        else, the power rail (``[Voltage Range]``) for a ``[Pullup]``/``[POWER Clamp]`` and 0 V for the others.
+        Give the corner's own value, since each column is relative to its own.
         """
-        return vdd - self.v if self.vdd_relative else self.v
+        return ref - self.v if self.vdd_relative else self.v + ref
 
-    def ground_referenced(self, vdd: float) -> IVCurve:
+    def ground_referenced(self, ref: float) -> IVCurve:
         """
-        Re-reference a power-rail-relative curve to ground (``pin_voltage(vdd)``), for one supply voltage.
+        Re-reference the curve's voltages to ground, i.e. - make them pin voltages (``pin_voltage(ref)``).
 
         Currents keep their IBIS sense: positive into the pin, in every table.
 
-        Args:
-            vdd: Power rail voltage.
-
         Returns:
-            A copy, plotted on the same axes as the ground-referenced curves;
-            ``self`` for curves that are already ground-referenced.
+            A copy, plotted on the same axes as the other ground-referenced curves, its rows still in increasing
+            voltage; ``self`` for a curve that's already ground-referenced.
         """
-        if not self.vdd_relative:
+        if self.vdd_relative:
+            rev = slice(None, None, -1)  # ``ref - v`` decreases: reverse the rows to keep them increasing.
+            return replace(self, v=self.pin_voltage(ref)[rev], i_typ=self.i_typ[rev], i_min=self.i_min[rev],
+                           i_max=self.i_max[rev], na_typ=self.na_typ[rev])
+        if ref == 0:
             return self
-        return replace(self, v=self.pin_voltage(vdd))
+        return replace(self, v=self.pin_voltage(ref))
 
 
 @dataclass(frozen=True)
@@ -186,33 +297,39 @@ class IVSeries:
 
 @dataclass(frozen=True)
 class IVData:
-    """All I-V curves of one IBIS ``[Model]``.
-
-    ``vdd`` is the typical supply (``[Voltage Range]`` typ); ``vdd_min``/``vdd_max`` its min and max (``None``: typ).
-    """
+    """All I-V curves of one IBIS ``[Model]``, with their references."""
 
     curves: Mapping[IVKeyword, IVCurve]
-    vdd: float
-    vdd_min: Optional[float] = None
-    vdd_max: Optional[float] = None
+    refs: IVReferences
+    # IBIS spec rules the tables break, which didn't stop the model loading (see ``Model.spec_warnings``):
+    # the curves' own ``warnings``, and unusable tables skipped.
+    warnings: tuple[str, ...] = field(default=(), compare=False)
 
     @classmethod
     def from_model_dict(
-        cls, sub_dict: Mapping[str, object], vdd: float | Sequence[float], required: Sequence[IVKeyword] = IV_KEYWORDS
+        cls,
+        sub_dict: Mapping[str, object],
+        refs: IVReferences | float | Sequence[float],
+        required: Sequence[IVKeyword] = IV_KEYWORDS,
     ) -> IVData:
         """
         Collect every I-V table found in a parsed ``[Model]`` dictionary.
 
         Args:
             sub_dict: Parsed ``[Model]`` sub-keywords.
-            vdd: The power rail voltage: ``[Voltage Range]`` as ``[typ, min, max]`` (or ``[typ]``), or just typ.
+            refs: The model's references (see ``IVReferences.from_model_dict()``); or just its power rail
+                (``[Voltage Range]`` as ``[typ, min, max]``, or just typ), the references then being those
+                ``sub_dict`` gives.
             required: Keywords whose tables must be valid, if present.
-                Any other invalid table is skipped, with a warning.
+                Any other invalid table is skipped, as reported in ``warnings``.
 
         Raises:
             ValueError: If a ``required`` table is invalid.
         """
+        if not isinstance(refs, IVReferences):
+            refs = IVReferences.from_model_dict(sub_dict, parent=IVReferences.from_supply(refs))
         curves: dict[IVKeyword, IVCurve] = {}
+        warnings: list[str] = []
         for kw in IV_KEYWORDS:
             if kw not in sub_dict:
                 continue
@@ -221,14 +338,46 @@ class IVData:
             except ValueError as err:
                 if kw in required:
                     raise
-                logger.warning("Ignoring unusable I-V table: %s", err)
-        supplies = [float(v) for v in vdd] if isinstance(vdd, Sequence) else [float(vdd)]
-        return cls(curves, supplies[0], *(supplies[1:3] if len(supplies) >= 3 else (None, None)))
+                warnings.append(f"Ignoring unusable I-V table: {err}")
+            else:
+                warnings.extend(curves[kw].warnings)
+        return cls(curves, refs, tuple(warnings))
+
+    @property
+    def vdd(self) -> float:
+        "The typical power rail voltage."
+        return self.refs.supply()
 
     def supply(self, corner: IVCorner = "typ") -> float:
-        "The supply voltage of a corner: ``vdd``, ``vdd_min`` or ``vdd_max`` (typ where not given)."
-        value = {"typ": self.vdd, "min": self.vdd_min, "max": self.vdd_max}[corner]
-        return self.vdd if value is None else value
+        "The power rail voltage of a corner."
+        return self.refs.supply(corner)
+
+    def reference(self, kw: IVKeyword, corner: IVCorner = "typ") -> float:
+        "The voltage ``kw``'s table is referenced to, for a corner (see ``IVReferences.reference()``)."
+        return self.refs.reference(kw, corner)
+
+    def ground_referenced(self, kw: IVKeyword, corner: IVCorner = "typ") -> IVCurve:
+        "``kw``'s curve, its voltages pin voltages for a corner's reference (see ``IVCurve.ground_referenced()``)."
+        return self.curves[kw].ground_referenced(self.reference(kw, corner))
+
+    def impedance(self, kw: IVKeyword, v_pin: float, corner: IVCorner = "typ") -> float:
+        """
+        Small-signal impedance of ``kw``'s curve at the (ground-referenced) pin voltage ``v_pin``.
+
+        Table voltages are relative to their reference, so the curve is re-referenced (with the corner's
+        reference) first.
+
+        Raises:
+            KeyError: If there's no ``kw`` curve.
+            ValueError: If ``v_pin`` is outside the table.
+        """
+        return self.ground_referenced(kw, corner).impedance(v_pin, corner)
+
+    def rails(self, corner: IVCorner = "typ") -> tuple[float, float]:
+        "The lower and upper references of the plotted curves (pull-down/up, or clamps), for a corner."
+        low: IVKeyword = "pulldown" if self.is_driver else "gnd_clamp"
+        high: IVKeyword = "pullup" if self.is_driver else "power_clamp"
+        return self.reference(low, corner), self.reference(high, corner)
 
     @property
     def is_driver(self) -> bool:
@@ -254,20 +403,18 @@ class IVData:
         """
         Traces against pin voltage, ready to draw on common axes.
 
-        ``[Pullup]``/``[POWER Clamp]`` voltages (``Vcc - Vpin``) are turned into pin voltages with each corner's own
-        supply (``supply(corner)``); currents keep their IBIS sense (positive into the pin).
+        Each corner's table voltages are turned into pin voltages with that corner's reference
+        (``reference(kw, corner)``); currents keep their IBIS sense (positive into the pin).
         Drivers show their pull-down/up curves; inputs, their clamp curves.
-        Labels are ``PD-Typ``, ``PU-Max``, etc. A min/max corner's ``NA`` rows are left out (the whole trace, if
-        it's ``NA`` throughout).
+        Labels are ``PD-Typ``, ``PU-Max``, etc. Rows with an ``NA`` typical current are left out of the typ trace.
         """
         plotted: tuple[IVKeyword, IVKeyword] = ("pulldown", "pullup") if self.is_driver else ("gnd_clamp", "power_clamp")
         rslt = []
-        for curve in (self.curves[kw] for kw in plotted if kw in self.curves):
+        for kw in (kw for kw in plotted if kw in self.curves):
+            curve = self.curves[kw]
             prefix = "PU" if curve.side == "up" else "PD"
             for corner in ("typ", "min", "max"):
-                if not curve.has_corner(corner):  # type: ignore[arg-type]
-                    continue
-                v, i = curve.at(corner, self.supply(corner))  # type: ignore[arg-type]
+                v, i = curve.at(corner, self.reference(kw, corner))  # type: ignore[arg-type]
                 rslt.append(IVSeries(
                     label=f"{prefix}-{corner.capitalize()}",
                     v=v,

@@ -297,6 +297,11 @@ class IbisBrowser(QSplitter):
                 else:
                     plot.set_waveforms(model.waveforms)
                 self.show_tab(plot, plot.has_data)
+            # A new model starts on its first tab. (Hiding the current tab makes Qt pick its next visible one,
+            # which could be any tab, e.g. - a subclass's last.)
+            shown = [i for i in range(self.tabs.count()) if self.tabs.isTabVisible(i)]
+            if shown:
+                self.tabs.setCurrentIndex(shown[0])
 
 
 class _AlertRelay(QObject):

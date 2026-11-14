@@ -326,7 +326,7 @@ def test_driver_clamp_tabs(qtbot, ibis_test_file):
     browser = IbisBrowser(IBISModel.from_text(text))
     qtbot.addWidget(browser)
     assert browser.visible_tabs() == ["Pulldown", "Pullup", "GND Clamp", "POWER Clamp"]
-    assert browser.gnd_clamp_plot.shown_labels == ["typ"]
+    assert browser.gnd_clamp_plot.shown_labels == ["typ", "min", "max"]  # NA min/max is the typ value.
 
 
 def test_app_opens_ibis_and_ami(qtbot, ibis_test_file, ami_test_file, monkeypatch):
@@ -373,3 +373,37 @@ def test_ibis_ami_browser_embeds(qtbot, ibis_test_file, ami_test_file):
         ibis.pin_name = ibis.pin_choices[1]  # Same model: same configurator, editor kept.
         qtbot.waitUntil(lambda: browser.info.values["Signal"].text() == ibis.pin.signal)
     assert browser.configurator is cfg
+
+
+RX_MODEL = """[Model]   example_rx
+Model_type   Input
+C_comp     1.00p    0.01p    5.00p
+Vinl = 0.6
+Vinh = 1.2
+[Voltage_Range]         1.80     1.62     1.98
+[GND Clamp]
+  -1.8   -0.1   NA   NA
+   0.0    0.0   NA   NA
+[POWER Clamp]
+  -1.8    0.1   NA   NA
+   0.0    0.0   NA   NA
+
+[END]
+"""
+
+
+def test_new_model_starts_on_its_first_tab(qtbot, ibis_test_file):
+    """Switching to a model whose tabs differ (here, a receiver) used to leave the last one current (Warnings)."""
+    text = ibis_test_file.read_text(encoding="utf-8")
+    text = text.replace("3p     Tx_3_P             example_tx", "3p     Tx_3_P             example_rx")
+    ibis = IBISModel.from_text(text.replace("[END]\n", RX_MODEL, 1))
+    browser = IbisAmiBrowser(ibis)
+    qtbot.addWidget(browser)
+    browser.tabs.setCurrentWidget(browser.warnings)
+    ibis.pin_name = "3p(Tx_3_P)"
+    qtbot.waitUntil(lambda: browser.visible_tabs()[0] == "GND Clamp")
+    assert browser.tabs.tabText(browser.tabs.currentIndex()) == "GND Clamp"
+    browser.tabs.setCurrentWidget(browser.warnings)
+    ibis.pin_name = "1p(Tx_1_P)"
+    qtbot.waitUntil(lambda: browser.visible_tabs()[0] == "Pulldown")
+    assert browser.tabs.tabText(browser.tabs.currentIndex()) == "Pulldown"

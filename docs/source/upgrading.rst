@@ -56,12 +56,14 @@ Changes that don't fail loudly (check your code for them):
 
 - ``IVCurve.ground_referenced()`` no longer negates ``[Pullup]``/``[POWER Clamp]`` currents: every table keeps the
   IBIS sense (positive into the pin). Code that flipped them back, or relied on the flip, now gets the other sign.
-  ``IVData.series()`` converts each corner with that corner's ``[Voltage Range]``, and leaves out ``NA`` cells.
+  ``IVData.series()`` converts each corner with that corner's reference (``[... Reference]``, else
+  ``[Voltage Range]``), and leaves out rows with an ``NA`` typical current (an ``NA`` min/max is the typical value).
 - An ``IBISModel`` fires the first model's ``alert`` while loading, before you can connect: read ``last_alert``.
   A ``model_types`` change that keeps the selection fires ``choices_changed``, not ``selection_changed``.
 
 New in 11.0: ``Model.waveforms``/``rising``/``falling`` (``[Rising Waveform]``/``[Falling Waveform]``; see
-``pyibisami.ibis.vt``), ``IVCurve.na_min``/``na_max``, ``IBISModel.from_text()``, and the `pyibisami-gui` viewer.
+``pyibisami.ibis.vt``), per-corner ``IVReferences``, ``IVCurve.na_typ``, ``IBISModel.from_text()``, and the
+`pyibisami-gui` viewer.
 
 .. _upgrade-traits-shim:
 

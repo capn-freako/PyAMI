@@ -33,6 +33,9 @@ For help porting code from v10.x, see
   are `pyibisami.events.Signal`s: `connect(callback)`.
 - The `gui` extra is now `pyside6` and `matplotlib`. The GUI is rebuilt on Qt as embeddable widgets
   (`AmiParamEditor`, `IbisSelector`, `IbisBrowser`, `IbisAmiBrowser`, `ModelInfo`, `IVPlot`, `VTPlot`) and `open_gui()` dialogs.
+- From 10.1.0: `IVReferences.vdd`/`given` hold `(typ, min, max)` tuples (were typical floats; use `supply()` and
+  `reference()`), `IVData.rails` is a method, `IVData.vdd_min`/`vdd_max` are gone (use `supply(corner)`), and
+  `typ_value()` is private.
 
 ### Added
 
@@ -45,8 +48,12 @@ For help porting code from v10.x, see
   `AMIParameter.validate()`, `is_settable`, `choices`, `initial_value`.
 - `IBISModel.from_text()`, `component_names`, `model_names`, `components`, `model_selectors`, `file_name` etc.;
   `Component.pin_table`; `Model.name`, `model_type` and its other keyword values, as read-only properties.
-- `IVCurve.na_typ`/`na_min`/`na_max` (per cell; IBIS 8.0 p.88) and `IVCurve.at()`; `NA` currents aren't plotted
-  (calculations still use the values 10.0.2 fills in).
+- `IVCurve.na_typ` (rows with an `NA` typical current; IBIS 8.0 p.91) and `IVCurve.at()`: plots leave those rows
+  out of the typ trace (calculations use the interpolated value). An `NA` min/max is that row's typ, and is drawn.
+- Per-corner I-V references: `IVReferences.vdd` and each `[... Reference]` are `(typ, min, max)`;
+  `IVReferences.supply(corner)`/`reference(kw, corner)`, `IVData.reference(kw, corner)`, `ground_referenced(kw,
+  corner)`, `impedance(kw, v_pin, corner)` and `rails(corner)`. Min/max curves are converted with their own
+  reference (10.1.0 used the typ one for every corner).
 - `IBISModel.choices_changed` (the choice lists changed, e.g. - by `model_types`, with the selection kept) and
   `IBISModel.last_alert` (the latest alert; the first model's fires while loading, before anyone can connect).
 - `IVPlot(keyword=...)` shows one I-V table; `IbisBrowser` has a tab for each of Pulldown, Pullup, GND Clamp,
@@ -58,7 +65,35 @@ For help porting code from v10.x, see
   loading.
 - I-V plots (`IVData.series()`, `IVCurve.ground_referenced()`): `[Pullup]`/`[POWER Clamp]` currents are no longer
   negated (IBIS currents are positive into the pin in every table), and each corner's Vcc-relative voltages are
-  converted with that corner's `[Voltage Range]` (min/max curves were shifted by the typ-min/max supply difference).
+  converted with that corner's reference (min/max curves were shifted by the typ-min/max difference).
+
+## [10.1.0] - 14 Nov 2026 [Further I/V Table Parsing Improvements](https://github.com/capn-freako/PyAMI/releases/tag/v10.1.0)
+
+### Added
+
+- `[Pullup Reference]`, `[Pulldown Reference]`, `[POWER Clamp Reference]` and `[GND Clamp Reference]` are read
+  (typical values; `IVReferences`). Without `[Voltage Range]`, Vdd comes from `[Pullup Reference]`, else
+  `[POWER Clamp Reference]`. A `[Submodel]` inherits its model's references.
+- I-V table spec warnings (e.g. - an `NA` typical current in the first or last row, an unusable table skipped)
+  reach `Model.spec_warnings` and `IBISModel.ibis_parsing_errors`.
+- `IVData.impedance(kw, v_pin)`, `reference(kw)`, `ground_referenced(kw)` and `rails`.
+
+### Changed
+
+- `zout`/`zin` are taken at a pin-voltage operating point: `Vmeas`; else (`zin`) (`Vinl` + `Vinh`) / 2; else
+  midway between the two references (Vdd / 2 by default). Without `Vmeas`, `zout` was taken at half of each
+  table's highest voltage. This changes PyBERT's IBIS Tx/Rx impedances for many models.
+- `typ NA NA` in an I-V row means typ again: an `NA` min/max current is that row's typical current.
+- Unusable required I-V tables give a parse-failure status (`LookupError` from `Model`) instead of a `ValueError`.
+
+### Fixed
+
+- `[Pullup]`/`[POWER Clamp]` tables (Vdd - Vpin) and referenced tables are read at the pin voltage; they were read
+  at the table voltage, so e.g. - VDDQ-terminated ODT `zin` was wrong.
+- I-V rows are read one line at a time: a short row no longer takes currents from the next one.
+- Tables listed in decreasing voltage are sorted, so `impedance()` works on them. Repeated voltages (vertical
+  steps, which IBIS allows) are kept, and never make a zero-width segment.
+- `impedance(0.0)` measures at 0 V.
 
 ## [10.0.2] - 9 Nov 2026 [Fixed I/V Table "N/A" Parsing](https://github.com/capn-freako/PyAMI/releases/tag/v10.0.2)
 

@@ -89,7 +89,8 @@ _IV_TITLES: dict[IVKeyword, str] = {
 
 class IVPlot(_PlotWidget):
     """One of a model's I-V tables (``pulldown``, ``pullup``, ``gnd_clamp`` or ``power_clamp``), against pin voltage
-    (``IVCurve.at()``). Typ solid, min dashed, max dotted; ``NA`` cells aren't drawn."""
+    (``IVCurve.at()``, with each corner's reference). Typ solid, min dashed, max dotted; rows with an ``NA`` typical
+    current aren't drawn on the typ trace."""
 
     def __init__(self, iv_data: Optional[IVData] = None, keyword: IVKeyword = "pulldown",
                  parent: Optional[QWidget] = None) -> None:
@@ -117,8 +118,9 @@ class IVPlot(_PlotWidget):
         if self.iv_data is not None and self.keyword in self.iv_data.curves:
             curve = self.iv_data.curves[self.keyword]
             for corner in ("typ", "min", "max"):
-                if corner in corners and curve.has_corner(corner):  # type: ignore[arg-type]
-                    v, i = curve.at(corner, self.iv_data.supply(corner))  # type: ignore[arg-type]
+                if corner in corners:
+                    ref = self.iv_data.reference(self.keyword, corner)  # type: ignore[arg-type]
+                    v, i = curve.at(corner, ref)  # type: ignore[arg-type]
                     self.axes.plot(v, i, _CORNER_STYLES[corner], color=_SIDE_COLORS[curve.side], label=corner)
         if self.iv_data is not None and self.axes.get_lines():
             self._draw_rails(self.iv_data, corners)
@@ -127,17 +129,19 @@ class IVPlot(_PlotWidget):
         self._finish(f"{self.title} I-V", v_label, i_label, f"No {self.title} I-V data")
 
     def _draw_rails(self, iv_data: IVData, corners: set[str]) -> None:
-        """Shade the rails (0 V to typ Vcc) and mark each shown corner's Vcc in that corner's line style.
+        """Shade the rails (the typ lower to upper reference, e.g. - 0 V to Vcc) and mark each shown corner's upper
+        rail in that corner's line style.
 
         Markers are labelled with a leading ``_``, so the legend and ``shown_labels`` leave them out.
         """
         ax = self.axes
-        ax.axvspan(0.0, iv_data.vdd, color="0.5", alpha=0.08, lw=0, label="_rails")
+        low, high = iv_data.rails()
+        ax.axvspan(low, high, color="0.5", alpha=0.08, lw=0, label="_rails")
         for corner in ("typ", "min", "max"):
             if corner in corners:
-                ax.axvline(iv_data.supply(corner), color="0.45", lw=0.8, ls=_CORNER_STYLES[corner],  # type: ignore[arg-type]
-                           label=f"_vcc_{corner}")
-        ax.text(iv_data.vdd, 1.0, " Vcc", transform=ax.get_xaxis_transform(), ha="left", va="top", fontsize="small",
+                ax.axvline(iv_data.rails(corner)[1], color="0.45", lw=0.8,  # type: ignore[arg-type]
+                           ls=_CORNER_STYLES[corner], label=f"_vcc_{corner}")
+        ax.text(high, 1.0, " Vcc", transform=ax.get_xaxis_transform(), ha="left", va="top", fontsize="small",
                 color="0.35")
 
 
