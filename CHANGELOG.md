@@ -8,7 +8,73 @@ Releases before 10.0.0 are summarized from their
 For help porting code from v9.x, see
 [Upgrading from v9.x](https://pyibis-ami.readthedocs.io/en/latest/install.html#upgrading-from-v9-x).
 
-## [10.0.0] - Unreleased
+## [Unreleased]
+
+### Removed
+
+- Python 3.10 support (end-of-life). `requires-python` is now `>=3.11,<3.14`.
+
+### Security
+
+- `certifi` is constrained to `>=2026.10.19` (fix for the compromised eMudhra intermediate CAs),
+  and the lockfile is refreshed (`certifi` 2026.11.20).
+
+### Changed
+
+- Dependency resolution ignores releases newer than 7 days (`exclude-newer = "7 days"`).
+- `reportlab` 5.1.2 and `types-reportlab` 5.1.0.20261122 (they need Python 3.11 or later).
+
+## [10.1.0] - 14 Nov 2026 [Further I/V Table Parsing Improvements](https://github.com/capn-freako/PyAMI/releases/tag/v10.1.0)
+
+### Added
+
+- `[Pullup Reference]`, `[Pulldown Reference]`, `[POWER Clamp Reference]` and `[GND Clamp Reference]` are read
+  (typical values; `IVReferences`). Without `[Voltage Range]`, Vdd comes from `[Pullup Reference]`, else
+  `[POWER Clamp Reference]`. A `[Submodel]` inherits its model's references.
+- I-V table spec warnings (e.g. - an `NA` typical current in the first or last row, an unusable table skipped)
+  reach `Model.spec_warnings` and `IBISModel.ibis_parsing_errors`.
+- `IVData.impedance(kw, v_pin)`, `reference(kw)`, `ground_referenced(kw)` and `rails`.
+
+### Changed
+
+- `zout`/`zin` are taken at a pin-voltage operating point: `Vmeas`; else (`zin`) (`Vinl` + `Vinh`) / 2; else
+  midway between the two references (Vdd / 2 by default). Without `Vmeas`, `zout` was taken at half of each
+  table's highest voltage. This changes PyBERT's IBIS Tx/Rx impedances for many models.
+- `typ NA NA` in an I-V row means typ again: an `NA` min/max current is that row's typical current.
+- Unusable required I-V tables give a parse-failure status (`LookupError` from `Model`) instead of a `ValueError`.
+
+### Fixed
+
+- `[Pullup]`/`[POWER Clamp]` tables (Vdd - Vpin) and referenced tables are read at the pin voltage; they were read
+  at the table voltage, so e.g. - VDDQ-terminated ODT `zin` was wrong.
+- I-V rows are read one line at a time: a short row no longer takes currents from the next one.
+- Tables listed in decreasing voltage are sorted, so `impedance()` works on them. Repeated voltages (vertical
+  steps, which IBIS allows) are kept, and never make a zero-width segment.
+- `impedance(0.0)` measures at 0 V.
+
+## [10.0.2] - 9 Nov 2026 [Fixed I/V Table "N/A" Parsing](https://github.com/capn-freako/PyAMI/releases/tag/v10.0.2)
+
+### Fixed
+
+- I-V tables may give `NA` for any current, including the typical one in all but the first and last rows
+  (IBIS 8.0 Section 6.1, p.91). Such files used to fail to parse. A missing current is interpolated in voltage
+  within its own column; a min/max one past the column's last values is the typical current.
+
+## [10.0.1] - 8 Nov 2026 [Fixed broken [Submodel] support](https://github.com/capn-freako/PyAMI/releases/tag/v10.0.1)
+
+### Added
+
+- `[Submodel]` is parsed; `parse_ibis_file()` returns the submodels under `submodels`.
+- `Dynamic_clamp` submodels that a receiver's `[Add Submodel]` adds in `Non-Driving` or `All` mode (e.g. - DRAM ODT)
+  are in parallel with its input clamps in `Model.zin` (IBIS 8.0 Section 6.3).
+- Split `C_comp` (`C_comp_pullup`, `C_comp_pulldown`, `C_comp_power_clamp`, `C_comp_gnd_clamp`; IBIS 5.0+):
+  when there's no plain `C_comp`, `Model.c_comp` is their sum.
+
+### Changed
+
+- `Model.zin` is taken at `Vmeas` or, if there's none, at (`Vinl` + `Vinh`) / 2.
+
+## [10.0.0] - 19 Oct 2026 [IBIS v8.0 Compliance](https://github.com/capn-freako/PyAMI/releases/tag/v10.0.0)
 
 ### Changed (breaking)
 
