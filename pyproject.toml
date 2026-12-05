@@ -130,6 +130,10 @@ module = [
 ]
 ignore_missing_imports = true
 
+[tool.uv]
+exclude-newer = "7 days"
+constraint-dependencies = ["certifi>=2026.10.19"]
+
 [[tool.uv.index]]
 name = "pypi"
 url = "https://pypi.org/simple"
